@@ -38,11 +38,20 @@ pub fn inv_triangle_area(a: Point2D, b: Point2D, c: Point2D) -> (f32,f32) {
     (area, 1.0 / area)
 }
 
+// These two functions below replace the old vertex_to_screen function that rolled this all into one. 
+// This is to support clipping triangles behind the camera
+
+/// Model space -> view space: position relative to the camera, z is the distance in front of it
 #[inline(always)]
-pub fn vertex_to_screen(vertex: Point3D, transform: &Transform, camera: &Camera, resolution: Point2D, scaled_inv_world_height: f32) -> Point3D {
-    
+pub fn vertex_to_view(vertex: Point3D, transform: &Transform, camera: &Camera) -> Point3D {
     let vertex_world: Point3D = transform.to_world_point(vertex);
-    let vertex_view: Point3D = camera.transform.to_local_point(vertex_world);
+    camera.transform.to_local_point(vertex_world)
+}
+
+/// View space -> screen space: pixel x, pixel y, and 1/z
+/// Only call this after clipping, it divides by z
+#[inline(always)]
+pub fn view_to_screen(vertex_view: Point3D, resolution: Point2D, scaled_inv_world_height: f32) -> Point3D {
     let z_inverted = 1.0 / vertex_view.z;
     
     let pixels_per_world_unit: f32 = scaled_inv_world_height * z_inverted;

@@ -22,11 +22,13 @@ mod geometry;
 mod obj;
 mod rectangle;
 mod camera;
+mod clip;
 
 // Internal imports
+use crate::clip::clip_near;
 use crate::rectangle::compute_subdivisions;
 use crate::screen::ScreenSpace;
-use crate::geometry::{draw_rectangles, vertex_to_screen, inv_triangle_area, point_in_triangle, subdivide};
+use crate::geometry::{draw_rectangles, vertex_to_view, view_to_screen, inv_triangle_area, point_in_triangle, subdivide};
 use crate::triangle::Triangle3D;
 use crate::point2d::Point2D;
 use crate::point3d::{Point3D, dot3};
@@ -153,13 +155,18 @@ fn main() {
 
         transformation.update_transform(new_yaw, new_pitch, new_posistion);
         
-        let screenspacetriangles: Vec<triangle::Triangle3D> = triangles
-            .par_iter() // parallel iterator instead of .iter()
-            .map(|tri| {
+        let screenspacetriangles: Vec<triangle::Triangle3D> = triangles.par_iter().flat_map_iter(|tri| { // parallel iterator instead of .iter()
+            // position relative to camera
+            let va = vertex_to_view(tri.a, &transformation, &cam);
+            let vb = vertex_to_view(tri.b, &transformation, &cam);
+            let vc = vertex_to_view(tri.c, &transformation, &cam);
 
-                let sa = vertex_to_screen(tri.a, &transformation, &cam, resolution, scaled_inv_world_height);
-                let sb = vertex_to_screen(tri.b, &transformation, &cam, resolution, scaled_inv_world_height);
-                let sc = vertex_to_screen(tri.c, &transformation, &cam, resolution, scaled_inv_world_height);
+            // clip triangles here, then compute all this for 0, 1, or 2 triangles
+            clip_near([va, vb, vc], tri).map(|tri| {
+
+                let sa = view_to_screen(tri.a, resolution, scaled_inv_world_height);
+                let sb = view_to_screen(tri.b, resolution, scaled_inv_world_height);
+                let sc = view_to_screen(tri.c, resolution, scaled_inv_world_height);
 
                 let min_x = sa.x.min(sb.x).min(sc.x);
                 let min_y = sa.y.min(sb.y).min(sc.y);
@@ -187,7 +194,7 @@ fn main() {
                     bb_end_y: block_end_y,
                 }
             })
-            .collect();
+        }).collect();
         
         let transform_time = frame_start.elapsed();
         let triangle_start = Instant::now();
