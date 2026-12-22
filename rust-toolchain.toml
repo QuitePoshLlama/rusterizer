@@ -1,0 +1,5 @@
+[toolchain]
+# Needs nightly for #![feature(portable_simd)].
+# Pinned: newer nightlies break the pathfinder_simd dependency on Apple Silicon.
+channel = "nightly-2025-09-19"
+components = ["rust-analyzer", "rust-src"]
