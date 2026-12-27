@@ -300,7 +300,8 @@ fn main() {
             raylib::prelude::Color::WHITE
         );
         // Perf stats
-        d.draw_text(&format!("Transform time: {:.2?}\nTriangle time: {:.2?}\nFrame time: {:.2?}", transform_time, triangle_time, frame_time), 10, 10, 20, raylib::prelude::Color::LIME);
+        let fps = d.get_fps();
+        d.draw_text(&format!("FPS: {}\nTransform time: {:.2?}\nTriangle time: {:.2?}\nFrame time: {:.2?}", fps, transform_time, triangle_time, frame_time), 10, 10, 20, raylib::prelude::Color::LIME);
     }
     if let Some(b) = &bench {
         bench_log.write_csv(&b.out).expect("failed to write benchmark CSV");
