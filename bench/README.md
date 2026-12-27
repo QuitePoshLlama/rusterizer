@@ -56,12 +56,11 @@ Needs `python3`. **Only committed code is measured**, so commit your change firs
 | `FRAMES` | 3000 | Measured frames per run |
 | `ROUNDS` | 3 | Runs per commit |
 | `AB_DIR` | `target/ab-bench` | Where builds and CSVs go |
-| `HARNESS_COMMIT` | the commit that added `src/bench.rs` | Where the benchmark code is taken from |
 
 What it does:
 
 1. Checks out each commit into its own git worktree, `target/ab-bench/A` and `B`. Your own files and branch are not touched.
-2. If a commit has no `src/bench.rs`, copies it in and patches the calls into `main.rs`. This is why the benchmark must stay in a commit of its own: the patch is that commit's change to `main.rs`.
+2. Patches the benchmark into commits that predate it.
 3. Builds both with the toolchain from `rust-toolchain.toml`.
 4. Alternates the runs (A B, B A, A B, ...), so that heat or background load affects both sides.
 5. Prints the comparison. The CSVs stay in `target/ab-bench/results` until the next run.
@@ -88,18 +87,3 @@ This measures speed only. It does not check that both commits draw the same imag
 - Plug in the laptop and close other apps.
 - Keep the display awake and leave the window alone while it runs.
 - Compare numbers from the same `ab.sh` run, not from different days or machines.
-
-## Problems
-
-| Symptom | Cause |
-| --- | --- |
-| `Failed to determine Monitor` in a log, or no CSV written | The display is asleep. Logs are in `target/ab-bench/results/*.log` |
-| `src/bench.rs is not committed on this branch` | Commit the benchmark, or set `HARNESS_COMMIT` |
-| `harness patch failed to apply` | That commit's `main.rs` is too different, for example the old `simd` branch |
-
-To remove the worktrees:
-
-```bash
-git worktree remove --force target/ab-bench/A
-git worktree remove --force target/ab-bench/B
-```
