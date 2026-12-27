@@ -74,8 +74,8 @@ fn main() {
     println!("Rectangle dimensions for threads: {:?}", rects);
 
     for rect in &rects {
-        // 2x2 quads must not straddle tiles, otherwise two threads would touch the same pixels
-        if (rect.width() % 4) != 0 || (rect.height() % 2) != 0 {
+        // Groups of 4 pixels must not straddle tiles, otherwise two threads would touch the same pixels
+        if (rect.width() % 4) != 0 {
             println!("Rectangle dimensions invalid!");
             panic!();
         }
@@ -191,11 +191,10 @@ fn main() {
                     na: tri.na,
                     nb: tri.nb,
                     nc: tri.nc,
-                    // Even values only for quads
-                    bb_start_x: block_start_x & !1,
-                    bb_start_y: block_start_y & !1,
-                    bb_end_x: (block_end_x + 1) & !1,
-                    bb_end_y: (block_end_y + 1) & !1,
+                    bb_start_x: block_start_x,
+                    bb_start_y: block_start_y,
+                    bb_end_x: block_end_x,
+                    bb_end_y: block_end_y,
                 }
             })
         }).collect();
@@ -214,12 +213,12 @@ fn main() {
                 // Back-facing (or degenerate) triangles are never visible, skip them before touching any pixels
                 if !(area > 0.0) {continue};
                 // Use pre-computed bounding boxes + bounds of current thread rectangle
-                // Step by 2 and we evaluate a whole quad
-                for y in (tri.bb_start_y.max(rect_s.rect.min_y)..tri.bb_end_y.min(rect_s.rect.max_y)).step_by(2) {
-                    for x in (tri.bb_start_x.max(rect_s.rect.min_x)..tri.bb_end_x.min(rect_s.rect.max_x)).step_by(2) {
+                // Evaluate 4 pixels in a row at a time. x starts on a multiple of 4, as do the tiles, so a group never leaves its tile
+                for y in tri.bb_start_y.max(rect_s.rect.min_y)..tri.bb_end_y.min(rect_s.rect.max_y) {
+                    for x in ((tri.bb_start_x.max(rect_s.rect.min_x) & !3)..tri.bb_end_x.min(rect_s.rect.max_x)).step_by(4) {
                         let p = Point2Dx4 {
-                            x: f32x4::from_array([x as f32 + 0.5, x as f32 + 1.5, x as f32 + 0.5, x as f32 + 1.5]),
-                            y: f32x4::from_array([y as f32 + 0.5, y as f32 + 0.5, y as f32 + 1.5, y as f32 + 1.5]),
+                            x: f32x4::from_array([x as f32 + 0.5, x as f32 + 1.5, x as f32 + 2.5, x as f32 + 3.5]),
+                            y: f32x4::splat(y as f32 + 0.5),
                         };
                         let mut weights: Point3Dx4 = Point3Dx4 { x: f32x4::splat(0.0), y: f32x4::splat(0.0), z: f32x4::splat(0.0) };
                         
@@ -236,7 +235,7 @@ fn main() {
 
                         let depths: Point3Dx4 = Point3Dx4 { x: f32x4::splat(tri.a.z), y: f32x4::splat(tri.b.z), z: f32x4::splat(tri.c.z) };
                         let depth: f32x4 = f32x4::splat(1.0) / dot3_simd(depths, weights);
-                        let buf_depths = screen.get_depth_quad(x, y);
+                        let buf_depths = screen.get_depth_row4(x, y);
                         let pass_mask = quad & depth.simd_le(buf_depths);
                         if !pass_mask.any() {continue};
                         
@@ -251,11 +250,11 @@ fn main() {
                             z: dot3_simd(Point3Dx4 { x: f32x4::splat(tri.na.z) * depths.x, y: f32x4::splat(tri.nb.z) * depths.y, z: f32x4::splat(tri.nc.z) * depths.z }, weights),
                         } * depth;
 
-                        screen.set_depth_quad(x, y, depth, pass_mask);
+                        screen.unsafe_set_depth_row4(x, y, depth, pass_mask);
 
                         let (r,g,b,a) = obj_texture.sample_quad_test(texture_coord.x, texture_coord.y);
                         let (r,g,b,a) = shade_quad(r, g, b, a, normal, lighting_direction);
-                        screen.set_pixel_quad(x, y, r, g, b, a, pass_mask);
+                        screen.unsafe_set_pixel_row4(x, y, r, g, b, a, pass_mask);
 
                     }
                 }

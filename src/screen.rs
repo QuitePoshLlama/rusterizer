@@ -3,7 +3,8 @@ use std::fs::File;
 use std::io::{Write, BufWriter};
 use anyhow::Result;
 use std::cell::UnsafeCell;
-use std::simd::{Mask, f32x4, u8x4};
+use std::simd::{Mask, f32x4, u8x4, u32x4};
+use std::simd::num::SimdUint;
 
 use crate::rectangle::Rect;
 pub struct ScreenSpace {
@@ -62,76 +63,32 @@ impl ScreenSpace {
         }
     }
 
-    // Quad versions work on the 2x2 block (x, y)..(x+1, y+1), which must lie inside the caller's tile
+    // These work on the 4 pixels (x, y)..(x+3, y), which are contiguous in memory and must lie inside the caller's tile.
+    // Only pixels set in mask are changed.
     #[inline]
-    pub fn set_pixel_quad(
-        &self,
-        x: u32,
-        y: u32,
-        r: u8x4,
-        g: u8x4,
-        b: u8x4,
-        a: u8x4,
-        mask: Mask<i32, 4>,
-    ) {
-        let base = (y * self.width + x) as usize;
-        let base_row_down = ((y+1) * self.width + x) as usize;
-        let rgba = unsafe { &mut *self.rgba.get() };
-        let rr = r.to_array();
-        let gg = g.to_array();
-        let bb = b.to_array();
-        let aa = a.to_array();
-
-        for lane in 0..2 {
-            if mask.test(lane) {
-                let idx = (base + lane) * 4;
-                rgba[idx + 0] = rr[lane];
-                rgba[idx + 1] = gg[lane];
-                rgba[idx + 2] = bb[lane];
-                rgba[idx + 3] = aa[lane];
-            }
-        }
-        for lane in 2..4 {
-            if mask.test(lane) {
-                let idx = (base_row_down + lane - 2) * 4;
-                rgba[idx + 0] = rr[lane];
-                rgba[idx + 1] = gg[lane];
-                rgba[idx + 2] = bb[lane];
-                rgba[idx + 3] = aa[lane];
-            }
-        }
+    pub fn unsafe_set_pixel_row4(&self, x: u32, y: u32, r: u8x4, g: u8x4, b: u8x4, a: u8x4, mask: Mask<i32, 4>) {
+        let i = (y * self.width + x) as usize;
+        let pixels: &mut [u32] = cast_slice_mut(unsafe { &mut *self.rgba.get() });
+        let pixels = &mut pixels[i..i + 4];
+        // Pack into one RGBA u32 per pixel (little endian, same as clear)
+        let color: u32x4 = r.cast::<u32>()
+            | (g.cast::<u32>() << u32x4::splat(8))
+            | (b.cast::<u32>() << u32x4::splat(16))
+            | (a.cast::<u32>() << u32x4::splat(24));
+        mask.select(color, u32x4::from_slice(pixels)).copy_to_slice(pixels);
     }
 
     #[inline]
-    pub fn set_depth_quad(&self, x: u32, y: u32, depth: f32x4, mask: Mask<i32, 4>) {
-        let base = (y * self.width + x) as usize;
-        let base_row_down = ((y+1) * self.width + x) as usize;
-        let buf = unsafe { &mut *self.depth.get() };
-        let arr = depth.to_array();
-        for lane in 0..2 {
-            if mask.test(lane) {
-                buf[base + lane] = arr[lane];
-            }
-        }
-        for lane in 2..4 {
-            if mask.test(lane) {
-                buf[base_row_down + lane - 2] = arr[lane];
-            }
-        }
+    pub fn unsafe_set_depth_row4(&self, x: u32, y: u32, depth: f32x4, mask: Mask<i32, 4>) {
+        let i = (y * self.width + x) as usize;
+        let depths = unsafe { &mut (&mut *self.depth.get())[i..i + 4] };
+        mask.select(depth, f32x4::from_slice(depths)).copy_to_slice(depths);
     }
 
     #[inline]
-    pub fn get_depth_quad(&self, x: u32, y: u32) -> f32x4 {
-        // load the 2x2 block of depths at (x, y)
-        let base = (y * self.width + x) as usize;
-        let base_row_down = ((y+1) * self.width + x) as usize;
-        let buf = unsafe { &*self.depth.get() };
-        f32x4::from_array([
-            buf[base],
-            buf[base + 1],
-            buf[base_row_down],
-            buf[base_row_down + 1],
-        ])
+    pub fn get_depth_row4(&self, x: u32, y: u32) -> f32x4 {
+        let i = (y * self.width + x) as usize;
+        f32x4::from_slice(unsafe { &(&*self.depth.get())[i..i + 4] })
     }
 
     pub fn clear(&self, r: u8, g: u8, b: u8, a: u8) {
