@@ -22,7 +22,7 @@ A window opens, plays the camera path and closes. Always use `--release`.
 
 ### The camera path
 
-The camera position depends only on the frame number, never on input or time, so every build is asked to draw the same frames. The FPS limit is turned off.
+The camera position depends only on the frame number, never on input or time, so every build is asked to draw the same frames.
 
 1. `warmup`: 120 extra frames standing still. They are in the CSV, but `compare.py` ignores them.
 2. `orbit` (first half): circles the model. Nothing reaches the near plane.

@@ -112,13 +112,9 @@ fn main() {
         .title("Rusterizer")
         .resizable()
         .build();
-    r1.set_target_fps(240);
-    // Scripted, input-free benchmark mode (see bench.rs); runs uncapped so frames aren't paced by the FPS limiter
+    // Scripted, input-free benchmark mode (see bench.rs)
     let bench = bench::BenchConfig::from_env();
     let mut bench_log = bench::BenchLog::default();
-    if bench.is_some() {
-        r1.set_target_fps(0);
-    }
     let mut texture = r1.load_texture_from_image(&thread, &image).expect("raylib texture loading failed");
     
     // Initial conditions for objects
