@@ -231,6 +231,8 @@ fn main() {
                             f32x4::splat(area),
                             f32x4::splat(inv_area),
                             &mut weights);
+                        // No pixel is inside the triangle, skip the depth divide and buffer read
+                        if !quad.any() {continue};
 
                         let depths: Point3Dx4 = Point3Dx4 { x: f32x4::splat(tri.a.z), y: f32x4::splat(tri.b.z), z: f32x4::splat(tri.c.z) };
                         let depth: f32x4 = f32x4::splat(1.0) / dot3_simd(depths, weights);
