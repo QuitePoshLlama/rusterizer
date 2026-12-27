@@ -11,6 +11,22 @@ Controls:
 * CLICK to pan with mouse
 * SCROLL with mouse to zoom in and out
 
+## Benchmarking
+
+Render a fixed camera path with no input and write the timings to `bench.csv`:
+
+```bash
+RUSTERIZER_BENCH_FRAMES=2000 cargo run --release
+```
+
+Compare the speed of two commits:
+
+```bash
+bench/ab.sh main HEAD
+```
+
+See [bench/README.md](bench/README.md) for what is measured and how to read the results.
+
 TODO:
 * [x] Modularize code 
 * [x] Multithreading
