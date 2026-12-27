@@ -15,6 +15,7 @@ use std::simd::cmp::SimdPartialOrd;
 use std::simd::num::SimdFloat;
 
 // Internal modules
+mod bench;
 mod point2d;
 mod point3d;
 mod triangle;
@@ -114,7 +115,9 @@ fn main() {
         .title("Rusterizer")
         .resizable()
         .build();
-    r1.set_target_fps(240);
+    // Scripted, input-free benchmark mode (see bench.rs)
+    let bench = bench::BenchConfig::from_env();
+    let mut bench_log = bench::BenchLog::default();
     let mut texture = r1.load_texture_from_image(&thread, &image).expect("raylib texture loading failed");
     
     // Initial conditions for objects
@@ -139,7 +142,10 @@ fn main() {
 
         let frame_start = std::time::Instant::now();
 
-        cam.camera_update(&r1);
+        match &bench {
+            Some(b) => b.update_camera(&mut cam, frame_times.len()),
+            None => cam.camera_update(&r1),
+        }
                     
         // Clear buffers each frame
 /* 
@@ -272,6 +278,13 @@ fn main() {
         transform_times.push(transform_time.as_micros() as f64);
         triangle_times.push(triangle_time.as_micros() as f64);
         frame_times.push(frame_time.as_micros() as f64);
+        if let Some(b) = &bench {
+            let us = |d: std::time::Duration| d.as_nanos() as f64 / 1000.0;
+            bench_log.record(b, frame_times.len() - 1, us(transform_time), us(triangle_time), us(frame_time), screenspacetriangles.len());
+            if frame_times.len() >= b.total_frames() {
+                break;
+            }
+        }
 
         let mut d = r1.begin_drawing(&thread);
         d.clear_background(raylib::prelude::Color::BLACK);
@@ -284,7 +297,12 @@ fn main() {
             raylib::prelude::Color::WHITE
         );
         // Perf stats
-        d.draw_text(&format!("Transform time: {:.2?}\nTriangle time: {:.2?}\nFrame time: {:.2?}", transform_time, triangle_time, frame_time), 10, 10, 20, raylib::prelude::Color::LIME);
+        let fps = d.get_fps();
+        d.draw_text(&format!("FPS: {}\nTransform time: {:.2?}\nTriangle time: {:.2?}\nFrame time: {:.2?}", fps, transform_time, triangle_time, frame_time), 10, 10, 20, raylib::prelude::Color::LIME);
+    }
+    if let Some(b) = &bench {
+        bench_log.write_csv(&b.out).expect("failed to write benchmark CSV");
+        return;
     }
     use std::env;
     let current_dir = env::current_dir().unwrap();
