@@ -207,6 +207,8 @@ fn main() {
                     Point2D { x: tri.b.x, y: tri.b.y }, 
                     Point2D { x: tri.c.x, y: tri.c.y }, 
                 );
+                // Back-facing (or degenerate) triangles are never visible, skip them before touching any pixels
+                if !(area > 0.0) {continue};
                 // Use pre-computed bounding boxes + bounds of current thread rectangle
                 for y in tri.bb_start_y.max(rect_s.rect.min_y)..tri.bb_end_y.min(rect_s.rect.max_y) {
                     for x in tri.bb_start_x.max(rect_s.rect.min_x)..tri.bb_end_x.min(rect_s.rect.max_x) {
