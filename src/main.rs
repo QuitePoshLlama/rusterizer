@@ -10,6 +10,9 @@ use plotters::style::Color;
 use std::time::Instant;
 use std::path::Path;
 use std::cell::UnsafeCell;
+use std::simd::{Simd, f32x4, u8x4};
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::num::SimdFloat;
 
 // Internal modules
 mod point2d;
@@ -28,26 +31,25 @@ mod clip;
 use crate::clip::clip_near;
 use crate::rectangle::compute_subdivisions;
 use crate::screen::ScreenSpace;
-use crate::geometry::{draw_rectangles, vertex_to_view, view_to_screen, inv_triangle_area, point_in_triangle, subdivide};
+use crate::geometry::{draw_rectangles, vertex_to_view, view_to_screen, inv_triangle_area, point_in_triangle_simd, subdivide};
 use crate::triangle::Triangle3D;
-use crate::point2d::Point2D;
-use crate::point3d::{Point3D, dot3};
+use crate::point2d::{Point2D, Point2Dx4};
+use crate::point3d::{Point3D, Point3Dx4, dot3_simd};
 use crate::camera::Camera;
 
 
-fn depth_to_u8(depth: f32) -> u8 {
-        if depth <= 0.0 {
-                return 255
-        }
-        let y = 255.0 * ((-depth / 10.0) + 1.0).exp();
-        y.round().clamp(0.0, 255.0) as u8
-}
+fn shade_quad(r: f32x4, g: f32x4, b: f32x4, a: f32x4, normal: Point3Dx4, light: Point3D) -> (u8x4, u8x4, u8x4, u8x4) {
+        let normalized_normal = point3d::normalize_simd(normal); //unit vector
+        let normalized_light = point3d::normalize_simd(Point3Dx4 { x: Simd::splat(light.x), y: Simd::splat(light.y), z: Simd::splat(light.z) });
+        let intensity = (dot3_simd(normalized_normal, normalized_light) + f32x4::splat(1.0)) * f32x4::splat(0.5);
 
-fn shade_pixel(r: u8, g: u8, b: u8, a: u8, normal: point3d::Point3D, light: point3d::Point3D) -> (u8, u8, u8, u8) {
-        let normalized_normal = point3d::normalize(normal); //unit vector
-        let normalized_light = point3d::normalize(light);
-        let intensity = (point3d::dot3(normalized_normal, normalized_light) + 1.0) * 0.5;
-        (((r as f32) * intensity) as u8, ((g as f32) * intensity) as u8, ((b as f32) * intensity) as u8, a)
+        // scale and clamp to 0..255
+        let r_shaded = (r * intensity).cast::<u8>();
+        let g_shaded = (g * intensity).cast::<u8>();
+        let b_shaded = (b * intensity).cast::<u8>();
+        let a_shaded = a.cast::<u8>();
+        //println!("{r_shaded:?},{g_shaded:?},{b_shaded:?},{a_shaded:?}");
+        (r_shaded, g_shaded, b_shaded, a_shaded)
 }
 
 fn main() {
@@ -72,7 +74,8 @@ fn main() {
     println!("Rectangle dimensions for threads: {:?}", rects);
 
     for rect in &rects {
-        if ((rect.min_x - rect.max_x) % 4) != 0 {
+        // 2x2 quads must not straddle tiles, otherwise two threads would touch the same pixels
+        if (rect.width() % 4) != 0 || (rect.height() % 2) != 0 {
             println!("Rectangle dimensions invalid!");
             panic!();
         }
@@ -188,10 +191,11 @@ fn main() {
                     na: tri.na,
                     nb: tri.nb,
                     nc: tri.nc,
-                    bb_start_x: block_start_x,
-                    bb_start_y: block_start_y,
-                    bb_end_x: block_end_x,
-                    bb_end_y: block_end_y,
+                    // Even values only for quads
+                    bb_start_x: block_start_x & !1,
+                    bb_start_y: block_start_y & !1,
+                    bb_end_x: (block_end_x + 1) & !1,
+                    bb_end_y: (block_end_y + 1) & !1,
                 }
             })
         }).collect();
@@ -210,53 +214,47 @@ fn main() {
                 // Back-facing (or degenerate) triangles are never visible, skip them before touching any pixels
                 if !(area > 0.0) {continue};
                 // Use pre-computed bounding boxes + bounds of current thread rectangle
-                for y in tri.bb_start_y.max(rect_s.rect.min_y)..tri.bb_end_y.min(rect_s.rect.max_y) {
-                    for x in tri.bb_start_x.max(rect_s.rect.min_x)..tri.bb_end_x.min(rect_s.rect.max_x) {
-                        let p = Point2D {
-                            x: x as f32 + 0.5,
-                            y: y as f32 + 0.5,
+                // Step by 2 and we evaluate a whole quad
+                for y in (tri.bb_start_y.max(rect_s.rect.min_y)..tri.bb_end_y.min(rect_s.rect.max_y)).step_by(2) {
+                    for x in (tri.bb_start_x.max(rect_s.rect.min_x)..tri.bb_end_x.min(rect_s.rect.max_x)).step_by(2) {
+                        let p = Point2Dx4 {
+                            x: f32x4::from_array([x as f32 + 0.5, x as f32 + 1.5, x as f32 + 0.5, x as f32 + 1.5]),
+                            y: f32x4::from_array([y as f32 + 0.5, y as f32 + 0.5, y as f32 + 1.5, y as f32 + 1.5]),
                         };
-                        let mut weights: Point3D = Point3D { x: 0.0, y: 0.0, z: 0.0 };
-
-                        if point_in_triangle(
-                            Point2D { x: tri.a.x, y: tri.a.y }, 
-                            Point2D { x: tri.b.x, y: tri.b.y }, 
-                            Point2D { x: tri.c.x, y: tri.c.y },
+                        let mut weights: Point3Dx4 = Point3Dx4 { x: f32x4::splat(0.0), y: f32x4::splat(0.0), z: f32x4::splat(0.0) };
+                        
+                        let quad = point_in_triangle_simd(
+                            Point2Dx4 { x: f32x4::splat(tri.a.x), y: f32x4::splat(tri.a.y) }, 
+                            Point2Dx4 { x: f32x4::splat(tri.b.x), y: f32x4::splat(tri.b.y) },
+                            Point2Dx4 { x: f32x4::splat(tri.c.x), y: f32x4::splat(tri.c.y) },
                             p, 
-                            area,
-                            inv_area,
-                            &mut weights
-                        ) {
-                            let depths: Point3D = Point3D { x: tri.a.z, y: tri.b.z, z: tri.c.z };
-                            let depth: f32 = 1.0 / dot3(depths, weights);
-                            
-                            if depth > screen.get_depth(x, y) {
-                                continue;
-                            }
+                            f32x4::splat(area),
+                            f32x4::splat(inv_area),
+                            &mut weights);
 
-                            let texture_coord: Point2D = Point2D { 
-                                x: dot3(Point3D { x: tri.ta.x * depths.x, y: tri.tb.x * depths.y, z: tri.tc.x * depths.z }, weights), 
-                                y: dot3(Point3D { x: tri.ta.y * depths.x, y: tri.tb.y * depths.y, z: tri.tc.y * depths.z }, weights),
-                            } * depth;
+                        let depths: Point3Dx4 = Point3Dx4 { x: f32x4::splat(tri.a.z), y: f32x4::splat(tri.b.z), z: f32x4::splat(tri.c.z) };
+                        let depth: f32x4 = f32x4::splat(1.0) / dot3_simd(depths, weights);
+                        let buf_depths = screen.get_depth_quad(x, y);
+                        let pass_mask = quad & depth.simd_le(buf_depths);
+                        if !pass_mask.any() {continue};
+                        
+                        let texture_coord: Point2Dx4 = Point2Dx4 { 
+                            x: dot3_simd(Point3Dx4 { x: f32x4::splat(tri.ta.x) * depths.x, y: f32x4::splat(tri.tb.x) * depths.y, z: f32x4::splat(tri.tc.x) * depths.z }, weights), 
+                            y: dot3_simd(Point3Dx4 { x: f32x4::splat(tri.ta.y) * depths.x, y: f32x4::splat(tri.tb.y) * depths.y, z: f32x4::splat(tri.tc.y) * depths.z }, weights),
+                        } * depth;
 
-                            let normal: Point3D = Point3D { 
-                                x: dot3(Point3D { x: tri.na.x * depths.x, y: tri.nb.x * depths.y, z: tri.nc.x * depths.z }, weights), 
-                                y: dot3(Point3D { x: tri.na.y * depths.x, y: tri.nb.y * depths.y, z: tri.nc.y * depths.z }, weights),
-                                z: dot3(Point3D { x: tri.na.z * depths.x, y: tri.nb.z * depths.y, z: tri.nc.z * depths.z }, weights),
-                            } * depth;
+                        let normal: Point3Dx4 = Point3Dx4 { 
+                            x: dot3_simd(Point3Dx4 { x: f32x4::splat(tri.na.x) * depths.x, y: f32x4::splat(tri.nb.x) * depths.y, z: f32x4::splat(tri.nc.x) * depths.z }, weights), 
+                            y: dot3_simd(Point3Dx4 { x: f32x4::splat(tri.na.y) * depths.x, y: f32x4::splat(tri.nb.y) * depths.y, z: f32x4::splat(tri.nc.y) * depths.z }, weights),
+                            z: dot3_simd(Point3Dx4 { x: f32x4::splat(tri.na.z) * depths.x, y: f32x4::splat(tri.nb.z) * depths.y, z: f32x4::splat(tri.nc.z) * depths.z }, weights),
+                        } * depth;
 
-                            screen.unsafe_set_depth(x, y, depth);
+                        screen.set_depth_quad(x, y, depth, pass_mask);
 
-                            let show_depth: bool = false;
-                            if show_depth {
-                                let depth_gray: u8 = depth_to_u8(depth);
-                                screen.unsafe_set_pixel(x, y, depth_gray, depth_gray, depth_gray, 255);
-                            } else {
-                                let (r,g,b,a) = obj_texture.sample(texture_coord.x, texture_coord.y);
-                                let (r,g,b,a) = shade_pixel(r, g, b, a, normal, lighting_direction );
-                                screen.unsafe_set_pixel(x, y, r, g, b, a);
-                            }
-                        }
+                        let (r,g,b,a) = obj_texture.sample_quad_test(texture_coord.x, texture_coord.y);
+                        let (r,g,b,a) = shade_quad(r, g, b, a, normal, lighting_direction);
+                        screen.set_pixel_quad(x, y, r, g, b, a, pass_mask);
+
                     }
                 }
             }

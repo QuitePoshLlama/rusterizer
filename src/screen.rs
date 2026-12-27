@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{Write, BufWriter};
 use anyhow::Result;
 use std::cell::UnsafeCell;
+use std::simd::{Mask, f32x4, u8x4};
 
 use crate::rectangle::Rect;
 pub struct ScreenSpace {
@@ -59,6 +60,78 @@ impl ScreenSpace {
         unsafe {
             (&*self.depth.get())[i]
         }
+    }
+
+    // Quad versions work on the 2x2 block (x, y)..(x+1, y+1), which must lie inside the caller's tile
+    #[inline]
+    pub fn set_pixel_quad(
+        &self,
+        x: u32,
+        y: u32,
+        r: u8x4,
+        g: u8x4,
+        b: u8x4,
+        a: u8x4,
+        mask: Mask<i32, 4>,
+    ) {
+        let base = (y * self.width + x) as usize;
+        let base_row_down = ((y+1) * self.width + x) as usize;
+        let rgba = unsafe { &mut *self.rgba.get() };
+        let rr = r.to_array();
+        let gg = g.to_array();
+        let bb = b.to_array();
+        let aa = a.to_array();
+
+        for lane in 0..2 {
+            if mask.test(lane) {
+                let idx = (base + lane) * 4;
+                rgba[idx + 0] = rr[lane];
+                rgba[idx + 1] = gg[lane];
+                rgba[idx + 2] = bb[lane];
+                rgba[idx + 3] = aa[lane];
+            }
+        }
+        for lane in 2..4 {
+            if mask.test(lane) {
+                let idx = (base_row_down + lane - 2) * 4;
+                rgba[idx + 0] = rr[lane];
+                rgba[idx + 1] = gg[lane];
+                rgba[idx + 2] = bb[lane];
+                rgba[idx + 3] = aa[lane];
+            }
+        }
+    }
+
+    #[inline]
+    pub fn set_depth_quad(&self, x: u32, y: u32, depth: f32x4, mask: Mask<i32, 4>) {
+        let base = (y * self.width + x) as usize;
+        let base_row_down = ((y+1) * self.width + x) as usize;
+        let buf = unsafe { &mut *self.depth.get() };
+        let arr = depth.to_array();
+        for lane in 0..2 {
+            if mask.test(lane) {
+                buf[base + lane] = arr[lane];
+            }
+        }
+        for lane in 2..4 {
+            if mask.test(lane) {
+                buf[base_row_down + lane - 2] = arr[lane];
+            }
+        }
+    }
+
+    #[inline]
+    pub fn get_depth_quad(&self, x: u32, y: u32) -> f32x4 {
+        // load the 2x2 block of depths at (x, y)
+        let base = (y * self.width + x) as usize;
+        let base_row_down = ((y+1) * self.width + x) as usize;
+        let buf = unsafe { &*self.depth.get() };
+        f32x4::from_array([
+            buf[base],
+            buf[base + 1],
+            buf[base_row_down],
+            buf[base_row_down + 1],
+        ])
     }
 
     pub fn clear(&self, r: u8, g: u8, b: u8, a: u8) {

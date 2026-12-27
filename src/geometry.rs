@@ -2,8 +2,12 @@ use image::RgbImage;
 use rand::Rng;
 use image::Rgb;
 
-use crate::point2d::{Point2D, perp, dot2};
-use crate::point3d::Point3D;
+use std::simd::f32x4;
+use std::simd::Mask;
+use std::simd::cmp::SimdPartialOrd;
+
+use crate::point2d::{Point2D, Point2Dx4, perp, perp_simd, dot2, dot2_simd};
+use crate::point3d::{Point3D, Point3Dx4};
 use crate::transform::Transform;
 use crate::rectangle::Rect;
 use crate::camera::Camera;
@@ -12,6 +16,13 @@ pub fn signed_triangle_area(t1: Point2D, t2: Point2D, p: Point2D) -> f32 {
     let ap = p - t1;
     let t1t2perp: Point2D = perp(t2 - t1);
     dot2(ap, t1t2perp) / 2.0
+}
+
+#[inline(always)]
+pub fn signed_triangle_area_simd(t1: Point2Dx4, t2: Point2Dx4, p: Point2Dx4) -> f32x4 {
+    let ap = p - t1;
+    let t1t2perp: Point2Dx4 = perp_simd(t2 - t1);
+    dot2_simd(ap, t1t2perp) / f32x4::from_array([2.0,2.0,2.0,2.0])
 }
 
 #[inline(always)]
@@ -30,6 +41,28 @@ pub fn point_in_triangle(a: Point2D, b: Point2D, c: Point2D, p: Point2D, area: f
     weights.y = area_ca * inv_area;
     weights.z = area_ab * inv_area;
     true
+}
+
+#[inline(always)]
+pub fn point_in_triangle_simd(a: Point2Dx4, b: Point2Dx4, c: Point2Dx4, p: Point2Dx4, area: f32x4, inv_area: f32x4, weights: &mut Point3Dx4) -> Mask<i32, 4> {
+    // Fail fast on any step
+    let area_ab: f32x4 = signed_triangle_area_simd(a, b, p);
+    let area_bc: f32x4 = signed_triangle_area_simd(b, c, p);
+    let area_ca: f32x4 = signed_triangle_area_simd(c, a, p);
+
+    // Use pre-computed area/inverse once per triangle
+    // Make sure triangle area is valid (> 0 in all lanes)
+    let valid_area = area.simd_gt(f32x4::splat(0.0));
+    // Only compute weights if all checks pass
+    weights.x = area_bc * inv_area;
+    weights.y = area_ca * inv_area;
+    weights.z = area_ab * inv_area;
+    
+    let inside = area_ab.simd_ge(f32x4::splat(0.0))
+        & area_bc.simd_ge(f32x4::splat(0.0))
+        & area_ca.simd_ge(f32x4::splat(0.0));  
+    
+    valid_area & inside
 }
 
 #[inline(always)]
