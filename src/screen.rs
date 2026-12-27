@@ -3,6 +3,8 @@ use std::fs::File;
 use std::io::{Write, BufWriter};
 use anyhow::Result;
 use std::cell::UnsafeCell;
+use std::simd::{Mask, f32x4, u8x4, u32x4};
+use std::simd::num::SimdUint;
 
 use crate::rectangle::Rect;
 pub struct ScreenSpace {
@@ -59,6 +61,34 @@ impl ScreenSpace {
         unsafe {
             (&*self.depth.get())[i]
         }
+    }
+
+    // These work on the 4 pixels (x, y)..(x+3, y), which are contiguous in memory and must lie inside the caller's tile.
+    // Only pixels set in mask are changed.
+    #[inline]
+    pub fn unsafe_set_pixel_row4(&self, x: u32, y: u32, r: u8x4, g: u8x4, b: u8x4, a: u8x4, mask: Mask<i32, 4>) {
+        let i = (y * self.width + x) as usize;
+        let pixels: &mut [u32] = cast_slice_mut(unsafe { &mut *self.rgba.get() });
+        let pixels = &mut pixels[i..i + 4];
+        // Pack into one RGBA u32 per pixel (little endian, same as clear)
+        let color: u32x4 = r.cast::<u32>()
+            | (g.cast::<u32>() << u32x4::splat(8))
+            | (b.cast::<u32>() << u32x4::splat(16))
+            | (a.cast::<u32>() << u32x4::splat(24));
+        mask.select(color, u32x4::from_slice(pixels)).copy_to_slice(pixels);
+    }
+
+    #[inline]
+    pub fn unsafe_set_depth_row4(&self, x: u32, y: u32, depth: f32x4, mask: Mask<i32, 4>) {
+        let i = (y * self.width + x) as usize;
+        let depths = unsafe { &mut (&mut *self.depth.get())[i..i + 4] };
+        mask.select(depth, f32x4::from_slice(depths)).copy_to_slice(depths);
+    }
+
+    #[inline]
+    pub fn get_depth_row4(&self, x: u32, y: u32) -> f32x4 {
+        let i = (y * self.width + x) as usize;
+        f32x4::from_slice(unsafe { &(&*self.depth.get())[i..i + 4] })
     }
 
     pub fn clear(&self, r: u8, g: u8, b: u8, a: u8) {
